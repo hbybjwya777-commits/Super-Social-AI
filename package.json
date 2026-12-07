@@ -1,0 +1,12 @@
+{
+  "name": "super-social-ai",
+  "version": "1.0.0",
+  "description": "Super Social AI Telegram Bot",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
