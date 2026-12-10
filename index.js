@@ -3,309 +3,410 @@ const { Telegraf, Markup } = require("telegraf");
 const { createClient } = require("@supabase/supabase-js");
 
 const required = ["BOT_TOKEN", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ADMIN_TELEGRAM_ID"];
-for (const key of required) {
-  if (!process.env[key]) throw new Error(`Missing environment variable: ${key}`);
-}
+for (const k of required) if (!process.env[k]) console.error(`Missing environment variable: ${k}`);
+
 const bot = new Telegraf(process.env.BOT_TOKEN);
-const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-const ADMIN_ID = String(process.env.ADMIN_TELEGRAM_ID);
+const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+  auth: { persistSession: false }
+});
+const ADMIN_ID = String(process.env.ADMIN_TELEGRAM_ID || "");
 const sessions = new Map();
 
-const fa = {
-  welcome: "به سوپر سوشیال AI خوش آمدید 🌟",
-  language: "زبان را انتخاب کنید:",
-  menu: "منوی اصلی:",
-  social: "مدیریت حساب‌های شبکه‌های اجتماعی",
-  ai: "بخش هوش مصنوعی (پس از اتصال سرویس AI فعال می‌شود).",
-  sub: "برای استفاده از امکانات ویژه، اشتراک فعال لازم است.",
-  support: "پیام خود را برای پشتیبانی بفرستید.",
-  admin: "پنل مدیریت",
-  channels: "برای استفاده از ربات، ابتدا در کانال‌های زیر عضو شوید و سپس «بررسی عضویت» را بزنید."
+const TXT = {
+  fa: {
+    welcome: "به سوپر سوشیال AI خوش آمدید 🌟\nیک گزینه را انتخاب کنید:",
+    language: "زبان را انتخاب کنید:",
+    social: "شبکه اجتماعی را انتخاب کنید:",
+    ai: "بخش هوش مصنوعی:",
+    sub: "اشتراک شما:",
+    trial: "دوره آزمایشی سه‌روزه برای حساب شما فعال شد.",
+    join: "برای استفاده، ابتدا در کانال‌های زیر عضو شوید و سپس «بررسی عضویت» را بزنید.",
+    support: "پیام خود را برای پشتیبانی بفرستید.",
+    market: "بازار خرید و فروش حساب‌های شبکه‌های اجتماعی",
+    admin: "پنل مدیریت",
+    back: "⬅️ بازگشت",
+    unknown: "درخواست نامعتبر است. از منوی اصلی استفاده کنید."
+  },
+  en: {
+    welcome: "Welcome to Super Social AI 🌟\nChoose an option:",
+    language: "Choose your language:",
+    social: "Choose a social platform:",
+    ai: "AI tools:",
+    sub: "Your subscription:",
+    trial: "Your 3-day free trial has been activated.",
+    join: "Join the channels below, then tap “Check membership”.",
+    support: "Send your support message.",
+    market: "Social account marketplace",
+    admin: "Admin panel",
+    back: "⬅️ Back",
+    unknown: "Invalid request. Please use the main menu."
+  }
 };
-const en = {
-  welcome: "Welcome to Super Social AI 🌟",
-  language: "Choose your language:",
-  menu: "Main menu:",
-  social: "Social account management",
-  ai: "AI section (available after an AI provider is connected).",
-  sub: "An active subscription is required for premium features.",
-  support: "Send your support message.",
-  admin: "Admin panel",
-  channels: "Join the channels below, then tap Check membership."
-};
+const platforms = ["Instagram", "YouTube", "TikTok", "Facebook"];
+
+function lang(ctx) { return ctx.session?.lang || sessions.get(String(ctx.from.id))?.lang || "fa"; }
+function t(ctx, key) { return TXT[lang(ctx)][key] || key; }
 function isAdmin(ctx) { return String(ctx.from.id) === ADMIN_ID; }
-function lang(ctx) { return sessions.get(ctx.from.id)?.lang || "fa"; }
-function tr(ctx, key) { return (lang(ctx) === "en" ? en : fa)[key]; }
-function mainKeyboard(ctx) {
-  const rows = lang(ctx) === "en"
-    ? [["👤 Profile", "📱 Social accounts"], ["🤖 AI tools", "💳 Subscription"], ["🛍 Marketplace", "🆘 Support"]]
-    : [["👤 پروفایل", "📱 حساب‌های اجتماعی"], ["🤖 ابزارهای هوش مصنوعی", "💳 اشتراک"], ["🛍 بازار خریدوفروش", "🆘 پشتیبانی"]];
-  if (isAdmin(ctx)) rows.push(["⚙️ مدیریت"]);
+function setSession(id, data) {
+  const old = sessions.get(String(id)) || {};
+  sessions.set(String(id), { ...old, ...data });
+}
+function menu(ctx) {
+  const fa = lang(ctx) === "fa";
+  const rows = fa
+    ? [["🌐 شبکه‌های اجتماعی", "🤖 هوش مصنوعی"], ["💳 اشتراک و پرداخت", "🛍 بازار حساب‌ها"], ["🗓 انتشار زمان‌بندی‌شده", "🆘 پشتیبانی"], ["🌍 تغییر زبان"]]
+    : [["🌐 Social accounts", "🤖 AI tools"], ["💳 Subscription & payment", "🛍 Marketplace"], ["🗓 Scheduled publishing", "🆘 Support"], ["🌍 Change language"]];
+  if (isAdmin(ctx)) rows.push(["🛠 مدیریت"]);
   return Markup.keyboard(rows).resize();
+}
+async function sendHome(ctx) {
+  await ctx.reply(t(ctx, "welcome"), menu(ctx));
+}
+async function getUser(id) {
+  const { data, error } = await db.from("ssa_users").select("*").eq("telegram_id", String(id)).maybeSingle();
+  if (error) throw error;
+  return data;
 }
 async function saveUser(ctx) {
   const id = String(ctx.from.id);
-  const { data: existing } = await db.from("ssa_users").select("id,telegram_id").eq("telegram_id", id).maybeSingle();
-  if (!existing) {
-    const { error } = await db.from("ssa_users").insert({
+  let user = await getUser(id);
+  if (!user) {
+    const now = new Date();
+    const end = new Date(now.getTime() + 3 * 86400000);
+    const { data, error } = await db.from("ssa_users").insert({
       telegram_id: id,
       username: ctx.from.username || null,
       first_name: ctx.from.first_name || null,
       language: lang(ctx)
+    }).select("*").single();
+    if (error) throw error;
+    user = data;
+    await db.from("ssa_subscriptions").insert({
+      user_id: user.id, plan: "trial", status: "active",
+      start_date: now.toISOString(), end_date: end.toISOString()
     });
-    if (error) console.error("User insert:", error.message);
-    const { data: user } = await db.from("ssa_users").select("id").eq("telegram_id", id).maybeSingle();
-    if (user?.id) {
-      const start = new Date();
-      const end = new Date(start.getTime() + 3 * 86400000);
-      await db.from("ssa_subscriptions").insert({
-        user_id: user.id, plan: "trial", status: "active",
-        start_date: start.toISOString(), end_date: end.toISOString()
-      });
-    }
+    await ctx.reply(t(ctx, "trial"));
   } else {
     await db.from("ssa_users").update({
       username: ctx.from.username || null,
-      first_name: ctx.from.first_name || null,
-      language: lang(ctx)
+      first_name: ctx.from.first_name || null
     }).eq("telegram_id", id);
   }
+  return user;
 }
-async function getUser(ctx) {
-  const { data } = await db.from("ssa_users").select("id").eq("telegram_id", String(ctx.from.id)).maybeSingle();
-  return data;
-}
-async function activeSub(ctx) {
-  const user = await getUser(ctx);
-  if (!user) return false;
-  const { data } = await db.from("ssa_subscriptions").select("id").eq("user_id", user.id)
-    .eq("status", "active").gt("end_date", new Date().toISOString()).limit(1);
-  return !!data?.length;
+async function activeSubscription(userId) {
+  const { data, error } = await db.from("ssa_subscriptions").select("*")
+    .eq("user_id", userId).eq("status", "active").order("end_date", { ascending: false }).limit(1).maybeSingle();
+  if (error) throw error;
+  return data && new Date(data.end_date) > new Date() ? data : null;
 }
 async function activeChannels() {
-  const { data } = await db.from("ssa_channels").select("channel_id,channel_name,channel_url").eq("is_active", true);
+  const { data, error } = await db.from("ssa_channels").select("channel_id,channel_name,channel_url,is_active").eq("is_active", true);
+  if (error) throw error;
   return data || [];
 }
 async function joinedRequired(ctx) {
   const channels = await activeChannels();
-  for (const ch of channels) {
+  for (const c of channels) {
     try {
-      const member = await ctx.telegram.getChatMember(ch.channel_id, ctx.from.id);
-      if (!["creator", "administrator", "member"].includes(member.status)) return false;
+      const m = await ctx.telegram.getChatMember(c.channel_id, ctx.from.id);
+      if (!["creator", "administrator", "member"].includes(m.status)) return false;
     } catch { return false; }
   }
   return true;
 }
-async function channelGate(ctx) {
+async function gate(ctx) {
+  if (isAdmin(ctx)) return true;
   const channels = await activeChannels();
-  if (!channels.length || isAdmin(ctx)) return true;
-  if (await joinedRequired(ctx)) return true;
-  const buttons = channels.map(c => [Markup.button.url(c.channel_name || "Join channel", c.channel_url)]);
-  buttons.push([Markup.button.callback("✅ بررسی عضویت", "check_channels")]);
-  await ctx.reply(tr(ctx, "channels"), Markup.inlineKeyboard(buttons));
-  return false;
+  if (channels.length && !(await joinedRequired(ctx))) {
+    const buttons = channels.map(c => [Markup.button.url(c.channel_name || c.channel_id, c.channel_url)]);
+    buttons.push([Markup.button.callback("✅ بررسی عضویت", "check_join")]);
+    await ctx.reply(t(ctx, "join"), Markup.inlineKeyboard(buttons));
+    return false;
+  }
+  return true;
 }
-async function showMenu(ctx) {
-  await ctx.reply(tr(ctx, "menu"), mainKeyboard(ctx));
+async function requireSub(ctx) {
+  const user = await getUser(String(ctx.from.id));
+  if (!user) return false;
+  const sub = await activeSubscription(user.id);
+  if (!sub) {
+    await ctx.reply(lang(ctx)==="fa" ? "اشتراک فعال ندارید. از بخش «اشتراک و پرداخت» اقدام کنید." : "No active subscription. Open Subscription & payment.");
+    return false;
+  }
+  return true;
 }
+async function notifyAdmin(text) {
+  if (ADMIN_ID) await bot.telegram.sendMessage(ADMIN_ID, text).catch(()=>{});
+}
+async function aiText(prompt, language) {
+  const key = process.env.AI_API_KEY;
+  const endpoint = process.env.AI_API_URL || "https://api.openai.com/v1/chat/completions";
+  const model = process.env.AI_MODEL || "gpt-4o-mini";
+  if (!key) throw new Error("AI_API_KEY تنظیم نشده است.");
+  const r = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model, messages: [
+      { role: "system", content: `You are a helpful social media marketing assistant. Reply in ${language === "fa" ? "Persian" : "English"}.` },
+      { role: "user", content: prompt }
+    ], temperature: 0.7 })
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message || "AI provider error");
+  return j.choices?.[0]?.message?.content || "پاسخی دریافت نشد.";
+}
+
+bot.use(async (ctx, next) => {
+  if (ctx.from) {
+    const s = sessions.get(String(ctx.from.id)) || {};
+    ctx.session = s;
+  }
+  await next();
+});
+
 bot.start(async ctx => {
-  sessions.set(ctx.from.id, { lang: null });
-  await ctx.reply("زبان / Language", Markup.inlineKeyboard([
+  try {
+    setSession(ctx.from.id, { lang: "fa" });
+    ctx.session = sessions.get(String(ctx.from.id));
+    await saveUser(ctx);
+    if (!(await gate(ctx))) return;
+    await sendHome(ctx);
+  } catch (e) { console.error(e); await ctx.reply("خطا در اتصال به پایگاه داده. تنظیمات Supabase را بررسی کنید."); }
+});
+
+bot.action("check_join", async ctx => {
+  await ctx.answerCbQuery();
+  if (await joinedRequired(ctx)) await sendHome(ctx);
+  else await ctx.reply("هنوز عضویت همه کانال‌ها تأیید نشده است.");
+});
+
+bot.hears(["🌍 تغییر زبان", "🌍 Change language"], ctx =>
+  ctx.reply(t(ctx, "language"), Markup.inlineKeyboard([
     [Markup.button.callback("فارسی", "lang_fa"), Markup.button.callback("English", "lang_en")]
+  ]))
+);
+bot.action(/lang_(fa|en)/, async ctx => {
+  setSession(ctx.from.id, { lang: ctx.match[1] });
+  await ctx.answerCbQuery();
+  await ctx.reply(ctx.match[1] === "fa" ? "زبان فارسی انتخاب شد." : "English selected.");
+  await sendHome(ctx);
+});
+
+bot.hears(["🌐 شبکه‌های اجتماعی", "🌐 Social accounts"], async ctx => {
+  if (!(await gate(ctx))) return;
+  await ctx.reply(t(ctx, "social"), Markup.inlineKeyboard(platforms.map(p => [Markup.button.callback(p, `platform_${p}`)])));
+});
+bot.action(/platform_(.+)/, async ctx => {
+  await ctx.answerCbQuery();
+  setSession(ctx.from.id, { step: "social_name", platform: ctx.match[1] });
+  await ctx.reply(lang(ctx)==="fa" ? `نام کاربری یا لینک حساب ${ctx.match[1]} را بفرستید. رمز عبور نفرستید.` : `Send your ${ctx.match[1]} username or profile URL. Never send a password.`);
+});
+
+bot.hears(["🤖 هوش مصنوعی", "🤖 AI tools"], async ctx => {
+  if (!(await gate(ctx)) || !(await requireSub(ctx))) return;
+  await ctx.reply(t(ctx, "ai"), Markup.inlineKeyboard([
+    [Markup.button.callback(lang(ctx)==="fa" ? "✍️ تولید متن" : "✍️ Generate text", "ai_text")],
+    [Markup.button.callback(lang(ctx)==="fa" ? "🏷 هشتگ‌های پرطرفدار" : "🏷 Hashtags", "ai_tags")],
+    [Markup.button.callback(lang(ctx)==="fa" ? "🎬 تبدیل متن به ویدیو" : "🎬 Text to video", "ai_video")]
   ]));
 });
-bot.action(/^lang_(fa|en)$/, async ctx => {
-  const selected = ctx.match[1];
-  sessions.set(ctx.from.id, { ...(sessions.get(ctx.from.id) || {}), lang: selected });
+bot.action("ai_text", async ctx => {
   await ctx.answerCbQuery();
-  await saveUser(ctx);
-  await ctx.reply(selected === "en" ? en.welcome : fa.welcome);
-  if (await channelGate(ctx)) await showMenu(ctx);
+  if (!(await requireSub(ctx))) return;
+  setSession(ctx.from.id, { step: "ai_text" });
+  await ctx.reply(lang(ctx)==="fa" ? "موضوع یا توضیح پست را بفرستید." : "Send the post topic or description.");
 });
-bot.action("check_channels", async ctx => {
+bot.action("ai_tags", async ctx => {
   await ctx.answerCbQuery();
-  if (await joinedRequired(ctx)) await showMenu(ctx);
-  else await ctx.reply(lang(ctx) === "en" ? "Membership not confirmed yet." : "عضویت شما هنوز تأیید نشده است.");
+  if (!(await requireSub(ctx))) return;
+  setSession(ctx.from.id, { step: "ai_tags" });
+  await ctx.reply(lang(ctx)==="fa" ? "موضوع و شبکه اجتماعی را بنویسید." : "Send the topic and social platform.");
 });
-bot.hears(["👤 پروفایل", "👤 Profile"], async ctx => {
-  const user = await getUser(ctx);
-  const { data: subs } = user ? await db.from("ssa_subscriptions").select("plan,status,end_date").eq("user_id", user.id).order("end_date", { ascending: false }).limit(1) : { data: [] };
-  const s = subs?.[0];
-  await ctx.reply(`Telegram ID: ${ctx.from.id}\nاشتراک: ${s ? `${s.plan} / ${s.status}\nتا: ${s.end_date}` : "ندارد"}`);
-});
-bot.hears(["📱 حساب‌های اجتماعی", "📱 Social accounts"], async ctx => {
-  if (!(await channelGate(ctx))) return;
-  await ctx.reply(tr(ctx, "social"), Markup.inlineKeyboard([
-    ["Instagram", "YouTube"].map(x => Markup.button.callback(x, `platform_${x}`)),
-    ["TikTok", "Facebook"].map(x => Markup.button.callback(x, `platform_${x}`)),
-    [Markup.button.callback("📋 فهرست حساب‌های من", "my_social")]
-  ]));
-});
-bot.action(/^platform_(Instagram|YouTube|TikTok|Facebook)$/, async ctx => {
-  sessions.set(ctx.from.id, { ...(sessions.get(ctx.from.id) || {}), step: "social_name", platform: ctx.match[1] });
+bot.action("ai_video", async ctx => {
   await ctx.answerCbQuery();
-  await ctx.reply("نام کاربری یا لینک حساب را بفرستید (رمز عبور نفرستید).");
+  if (!(await requireSub(ctx))) return;
+  await ctx.reply(lang(ctx)==="fa"
+    ? "برای تولید واقعی ویدیو، سرویس ویدیو باید جداگانه تهیه و در تنظیمات سرور متصل شود. فعلاً متن سناریو را می‌توانم آماده کنم؛ متن را بفرستید."
+    : "A video-generation provider must be separately configured. I can prepare a video script; send your text.");
+  setSession(ctx.from.id, { step: "ai_video_script" });
 });
-bot.action("my_social", async ctx => {
-  const user = await getUser(ctx);
-  const { data } = user ? await db.from("ssa_social_accounts").select("platform,account_name,status").eq("user_id", user.id) : { data: [] };
-  await ctx.reply(data?.length ? data.map(x => `${x.platform}: ${x.account_name} (${x.status})`).join("\n") : "هنوز حسابی ثبت نشده است.");
+
+bot.hears(["💳 اشتراک و پرداخت", "💳 Subscription & payment"], async ctx => {
+  const user = await getUser(String(ctx.from.id));
+  const sub = user ? await activeSubscription(user.id) : null;
+  let msg = sub
+    ? `اشتراک فعال: ${sub.plan}\nپایان: ${new Date(sub.end_date).toLocaleString()}`
+    : "اشتراک فعال ندارید.";
+  const { data: settings } = await db.from("ssa_settings").select("setting_key,setting_value").in("setting_key", ["bank_card","bank_name","card_owner"]);
+  const map = Object.fromEntries((settings || []).map(x => [x.setting_key, x.setting_value]));
+  msg += `\n\nروش پرداخت: انتقال بانکی\nبانک: ${map.bank_name || "توسط مدیریت تنظیم نشده"}\nشماره کارت: ${map.bank_card || "توسط مدیریت تنظیم نشده"}\nصاحب کارت: ${map.card_owner || "—"}\n\nپس از پرداخت، تصویر رسید را ارسال کنید.`;
+  setSession(ctx.from.id, { step: "payment_receipt" });
+  await ctx.reply(msg);
 });
-bot.hears(["🤖 ابزارهای هوش مصنوعی", "🤖 AI tools"], async ctx => {
-  if (!(await activeSub(ctx))) return ctx.reply(tr(ctx, "sub"));
-  await ctx.reply(tr(ctx, "ai") + "\nبرای فعال‌سازی تولید متن، ویدیو و هشتگ باید کلید API ارائه‌دهنده هوش مصنوعی در Railway تنظیم شود.");
-});
-bot.hears(["💳 اشتراک", "💳 Subscription"], async ctx => {
-  await ctx.reply("طرح‌ها:\n۱ ماهه\n۳ ماهه\n۱۲ ماهه\nبرای دریافت قیمت و روش پرداخت، با مدیر تماس بگیرید.");
-});
-bot.hears(["🛍 بازار خریدوفروش", "🛍 Marketplace"], async ctx => {
-  await ctx.reply("ثبت آگهی فروش حساب", Markup.inlineKeyboard([
-    [Markup.button.callback("ثبت حساب برای فروش", "market_sell")]
+bot.hears(["🛍 بازار حساب‌ها", "🛍 Marketplace"], async ctx => {
+  if (!(await gate(ctx))) return;
+  await ctx.reply(t(ctx, "market"), Markup.inlineKeyboard([
+    [Markup.button.callback(lang(ctx)==="fa" ? "ثبت حساب برای فروش" : "List account for sale", "market_sell")],
+    [Markup.button.callback(lang(ctx)==="fa" ? "مشاهده حساب‌ها" : "Browse listings", "market_browse")]
   ]));
 });
 bot.action("market_sell", async ctx => {
-  sessions.set(ctx.from.id, { ...(sessions.get(ctx.from.id) || {}), step: "market_platform" });
   await ctx.answerCbQuery();
-  await ctx.reply("نام پلتفرم و تعداد دنبال‌کنندگان را در یک پیام بفرستید. نمونه: Instagram, 12000");
+  setSession(ctx.from.id, { step: "market_platform", market: {} });
+  await ctx.reply("نام پلتفرم را بنویسید (Instagram / YouTube / TikTok / Facebook):");
 });
-bot.hears(["🆘 پشتیبانی", "🆘 Support"], async ctx => {
-  sessions.set(ctx.from.id, { ...(sessions.get(ctx.from.id) || {}), step: "support" });
-  await ctx.reply(tr(ctx, "support"));
+bot.action("market_browse", async ctx => {
+  await ctx.answerCbQuery();
+  const { data, error } = await db.from("ssa_marketplace").select("id,platform,followers,price,description,status").eq("status", "approved").limit(20);
+  if (error) return ctx.reply("خطا در دریافت آگهی‌ها.");
+  if (!data?.length) return ctx.reply("فعلاً آگهی تأییدشده‌ای وجود ندارد.");
+  for (const x of data) await ctx.reply(`${x.platform} | دنبال‌کننده: ${x.followers}\nقیمت: ${x.price}\n${x.description || ""}`);
 });
-bot.hears(["⚙️ مدیریت"], async ctx => {
+bot.hears(["🗓 انتشار زمان‌بندی‌شده", "🗓 Scheduled publishing"], async ctx => {
+  if (!(await gate(ctx)) || !(await requireSub(ctx))) return;
+  await ctx.reply("برای انتشار خودکار باید دسترسی رسمی API هر شبکه اجتماعی و توکن OAuth همان حساب فراهم شود. این نسخه زمان‌بندی را ثبت نمی‌کند تا بدون اتصال رسمی ادعای انتشار نکند.");
+});
+bot.hears(["🆘 پشتیبانی", "🆘 Support"], ctx => {
+  setSession(ctx.from.id, { step: "support" });
+  return ctx.reply(t(ctx, "support"));
+});
+
+bot.hears(["🛠 مدیریت"], async ctx => {
   if (!isAdmin(ctx)) return;
-  await ctx.reply("پنل مدیریت", Markup.inlineKeyboard([
-    [Markup.button.callback("آمار کاربران", "admin_stats")],
-    [Markup.button.callback("پرداخت‌های در انتظار", "admin_payments")],
-    [Markup.button.callback("آگهی‌های در انتظار", "admin_market")]
+  await ctx.reply(t(ctx, "admin"), Markup.inlineKeyboard([
+    [Markup.button.callback("📊 آمار", "adm_stats")],
+    [Markup.button.callback("💰 پرداخت‌های در انتظار", "adm_payments")],
+    [Markup.button.callback("🛍 آگهی‌های در انتظار", "adm_market")],
+    [Markup.button.callback("📣 افزودن کانال", "adm_add_channel")],
+    [Markup.button.callback("💳 تنظیم شماره کارت", "adm_card")],
+    [Markup.button.callback("⏳ تنظیم روزهای آزمایشی", "adm_trial")]
   ]));
 });
-bot.action("admin_stats", async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("دسترسی ندارید");
-  const { count } = await db.from("ssa_users").select("*", { count: "exact", head: true });
+bot.action("adm_stats", async ctx => {
+  if (!isAdmin(ctx)) return;
   await ctx.answerCbQuery();
+  const { count } = await db.from("ssa_users").select("*", { count: "exact", head: true });
   await ctx.reply(`تعداد کاربران: ${count ?? "نامشخص"}`);
 });
-bot.action("admin_payments", async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("دسترسی ندارید");
-  const { data } = await db.from("ssa_payments").select("id,user_id,amount,currency,status").eq("status", "pending").limit(20);
+bot.action("adm_payments", async ctx => {
+  if (!isAdmin(ctx)) return;
   await ctx.answerCbQuery();
-  if (!data?.length) return ctx.reply("پرداخت در انتظار وجود ندارد.");
-  for (const p of data) await ctx.reply(`پرداخت #${p.id}\nمبلغ: ${p.amount} ${p.currency}`, Markup.inlineKeyboard([
-    [Markup.button.callback("تأیید", `pay_ok_${p.id}`), Markup.button.callback("رد", `pay_no_${p.id}`)]
-  ]));
+  const { data, error } = await db.from("ssa_payments").select("id,user_id,amount,currency,status").eq("status", "pending").limit(20);
+  if (error || !data?.length) return ctx.reply("پرداخت در انتظار وجود ندارد.");
+  for (const p of data) await ctx.reply(`پرداخت #${p.id}\nمبلغ: ${p.amount} ${p.currency || ""}`,
+    Markup.inlineKeyboard([[Markup.button.callback("تأیید", `payok_${p.id}`), Markup.button.callback("رد", `payno_${p.id}`)]]));
 });
-bot.action(/^pay_(ok|no)_(\d+)$/, async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("دسترسی ندارید");
-  const status = ctx.match[1] === "ok" ? "approved" : "rejected";
-  const id = Number(ctx.match[2]);
-  const { error } = await db.from("ssa_payments").update({ status }).eq("id", id);
-  await ctx.answerCbQuery(error ? "خطا" : "انجام شد");
-  await ctx.reply(error ? error.message : `پرداخت #${id}: ${status}`);
-});
-bot.action("admin_market", async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("دسترسی ندارید");
-  const { data } = await db.from("ssa_marketplace").select("id,seller_id,platform,followers,price,description,status").eq("status", "pending").limit(20);
+bot.action(/payok_(.+)/, async ctx => {
+  if (!isAdmin(ctx)) return;
   await ctx.answerCbQuery();
+  const { data: p } = await db.from("ssa_payments").select("*").eq("id", ctx.match[1]).maybeSingle();
+  if (!p) return ctx.reply("پرداخت پیدا نشد.");
+  await db.from("ssa_payments").update({ status: "approved" }).eq("id", p.id);
+  if (p.subscription_id) await db.from("ssa_subscriptions").update({ status: "active" }).eq("id", p.subscription_id);
+  await ctx.reply("پرداخت تأیید شد. اگر اشتراک از قبل ساخته نشده باشد، باید برای کاربر ایجاد شود.");
+});
+bot.action(/payno_(.+)/, async ctx => {
+  if (!isAdmin(ctx)) return;
+  await ctx.answerCbQuery();
+  await db.from("ssa_payments").update({ status: "rejected" }).eq("id", ctx.match[1]);
+  await ctx.reply("پرداخت رد شد.");
+});
+bot.action("adm_market", async ctx => {
+  if (!isAdmin(ctx)) return;
+  await ctx.answerCbQuery();
+  const { data } = await db.from("ssa_marketplace").select("id,platform,followers,price,description,seller_id").eq("status", "pending").limit(20);
   if (!data?.length) return ctx.reply("آگهی در انتظار وجود ندارد.");
-  for (const item of data) await ctx.reply(`آگهی #${item.id}\n${item.platform} | دنبال‌کننده: ${item.followers}\nقیمت: ${item.price}\n${item.description || ""}`, Markup.inlineKeyboard([
-    [Markup.button.callback("تأیید", `market_ok_${item.id}`), Markup.button.callback("رد", `market_no_${item.id}`)]
-  ]));
+  for (const x of data) await ctx.reply(`آگهی #${x.id}\n${x.platform} | ${x.followers} دنبال‌کننده\nقیمت: ${x.price}\n${x.description || ""}`,
+    Markup.inlineKeyboard([[Markup.button.callback("تأیید", `mktok_${x.id}`), Markup.button.callback("رد", `mktno_${x.id}`)]]));
 });
-bot.action(/^market_(ok|no)_(\d+)$/, async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("دسترسی ندارید");
-  const status = ctx.match[1] === "ok" ? "approved" : "rejected";
-  const { error } = await db.from("ssa_marketplace").update({ status }).eq("id", Number(ctx.match[2]));
-  await ctx.answerCbQuery(error ? "خطا" : "انجام شد");
+bot.action(/mkt(ok|no)_(.+)/, async ctx => {
+  if (!isAdmin(ctx)) return;
+  await ctx.answerCbQuery();
+  await db.from("ssa_marketplace").update({ status: ctx.match[1] === "ok" ? "approved" : "rejected" }).eq("id", ctx.match[2]);
+  await ctx.reply("وضعیت آگهی به‌روزرسانی شد.");
 });
+bot.action("adm_add_channel", async ctx => {
+  if (!isAdmin(ctx)) return;
+  await ctx.answerCbQuery();
+  setSession(ctx.from.id, { step: "admin_channel" });
+  await ctx.reply("اطلاعات کانال را در یک خط بفرستید:\nchannel_id | channel_name | channel_url\nربات باید در کانال ادمین باشد.");
+});
+bot.action("adm_card", async ctx => {
+  if (!isAdmin(ctx)) return;
+  await ctx.answerCbQuery();
+  setSession(ctx.from.id, { step: "admin_card" });
+  await ctx.reply("اطلاعات کارت را بفرستید:\nشماره کارت | نام بانک | نام صاحب کارت");
+});
+bot.action("adm_trial", async ctx => {
+  if (!isAdmin(ctx)) return;
+  await ctx.answerCbQuery();
+  setSession(ctx.from.id, { step: "admin_trial" });
+  await ctx.reply("تعداد روز دوره آزمایشی را به عدد بفرستید. (این مقدار برای ثبت‌های بعدی ذخیره می‌شود.)");
+});
+
 bot.on("photo", async ctx => {
-  const session = sessions.get(ctx.from.id) || {};
-  if (session.step === "payment_receipt") {
-    const user = await getUser(ctx);
-    const { data: payment, error } = await db.from("ssa_payments").insert({
-      user_id: user?.id, method: "bank_card", amount: 0, currency: "IRR", status: "pending"
+  const s = sessions.get(String(ctx.from.id)) || {};
+  if (s.step !== "payment_receipt") return;
+  try {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) return ctx.reply("ابتدا /start را بزنید.");
+    const photo = ctx.message.photo[ctx.message.photo.length - 1];
+    const { data: pay, error } = await db.from("ssa_payments").insert({
+      user_id: user.id, method: "bank_transfer", amount: 0, currency: "IRR", status: "pending"
     }).select("id").single();
-    if (!error && payment) await db.from("ssa_payment_receipts").insert({
-      payment_id: payment.id, telegram_file_id: ctx.message.photo.at(-1).file_id
-    });
-    sessions.delete(ctx.from.id);
-    return ctx.reply("رسید دریافت شد و پس از بررسی مدیر نتیجه اعلام می‌شود.");
-  }
-  if (session.step === "market_screenshots") {
-    session.photos = session.photos || [];
-    session.photos.push(ctx.message.photo.at(-1).file_id);
-    sessions.set(ctx.from.id, session);
-    return ctx.reply("تصویر دریافت شد. برای پایان ارسال عکس‌ها /done را بفرستید.");
-  }
+    if (error) throw error;
+    await db.from("ssa_payment_receipts").insert({ payment_id: pay.id, telegram_file_id: photo.file_id });
+    setSession(ctx.from.id, { step: null });
+    await notifyAdmin(`رسید پرداخت جدید از کاربر ${ctx.from.id} ثبت شد. شناسه پرداخت: ${pay.id}`);
+    await ctx.reply("رسید دریافت شد و برای بررسی مدیریت ارسال شد.");
+  } catch (e) { console.error(e); await ctx.reply("ثبت رسید ناموفق بود. نام ستون‌های جدول پرداخت را بررسی کنید."); }
 });
-bot.command("done", async ctx => {
-  const session = sessions.get(ctx.from.id) || {};
-  if (session.step !== "market_screenshots") return;
-  const user = await getUser(ctx);
-  const { error } = await db.from("ssa_marketplace").insert({
-    seller_id: user?.id, platform: session.platform, followers: session.followers,
-    price: session.price, description: session.description || "",
-    screenshot_file_ids: session.photos || [], status: "pending", commission_percent: 5
-  });
-  sessions.delete(ctx.from.id);
-  await ctx.reply(error ? `خطا در ثبت آگهی: ${error.message}` : "آگهی برای بررسی مدیر ارسال شد.");
-});
+
 bot.on("text", async ctx => {
-  const session = sessions.get(ctx.from.id) || {};
-  const text = ctx.message.text;
+  const id = String(ctx.from.id), s = sessions.get(id) || {}, text = ctx.message.text.trim();
   if (text.startsWith("/")) return;
-  if (session.step === "social_name") {
-    const user = await getUser(ctx);
-    const { error } = await db.from("ssa_social_accounts").insert({
-      user_id: user?.id, platform: session.platform, account_name: text, status: "active"
-    });
-    sessions.delete(ctx.from.id);
-    return ctx.reply(error ? `خطا: ${error.message}` : "حساب ثبت شد.");
-  }
-  if (session.step === "support") {
-    const user = await getUser(ctx);
-    const { error } = await db.from("ssa_support_messages").insert({ user_id: user?.id, message: text, status: "open" });
-    sessions.delete(ctx.from.id);
-    return ctx.reply(error ? "ارسال پیام ناموفق بود." : "پیام شما برای پشتیبانی ارسال شد.");
-  }
-  if (session.step === "market_platform") {
-    const parts = text.split(",");
-    session.platform = (parts[0] || "").trim();
-    session.followers = Number((parts[1] || "0").trim());
-    session.step = "market_price";
-    sessions.set(ctx.from.id, session);
-    return ctx.reply("قیمت پیشنهادی را به عدد بفرستید.");
-  }
-  if (session.step === "market_price") {
-    session.price = Number(text);
-    session.step = "market_description";
-    sessions.set(ctx.from.id, session);
-    return ctx.reply("توضیحات آگهی را بفرستید.");
-  }
-  if (session.step === "market_description") {
-    session.description = text;
-    session.step = "market_screenshots";
-    session.photos = [];
-    sessions.set(ctx.from.id, session);
-    return ctx.reply("اکنون عکس‌های حساب را بفرستید؛ پس از پایان /done را بزنید.");
-  }
-});
-bot.command("setcard", async ctx => {
-  if (!isAdmin(ctx)) return;
-  const value = ctx.message.text.replace("/setcard", "").trim();
-  if (!value) return ctx.reply("استفاده: /setcard شماره‌کارت و نام صاحب کارت");
-  await db.from("ssa_settings").upsert({ setting_key: "bank_card", setting_value: value, updated_at: new Date().toISOString() });
-  await ctx.reply("اطلاعات کارت ذخیره شد.");
-});
-bot.command("settrial", async ctx => {
-  if (!isAdmin(ctx)) return;
-  const days = Number(ctx.message.text.split(" ")[1]);
-  if (!Number.isInteger(days) || days < 0 || days > 30) return ctx.reply("استفاده: /settrial 3");
-  await db.from("ssa_settings").upsert({ setting_key: "trial_days", setting_value: String(days), updated_at: new Date().toISOString() });
-  await ctx.reply("مدت آزمایشی ذخیره شد. برای ثبت‌نام‌های بعدی اعمال می‌شود.");
-});
-bot.catch(err => console.error("Bot error:", err));
-bot.launch().then(() => console.log("Super Social AI bot started"));
-process.once("SIGINT", () => bot.stop("SIGINT"));
-process.once("SIGTERM", () => bot.stop("SIGTERM"));
-      
+  try {
+    if (s.step === "social_name") {
+      const user = await getUser(id);
+      const { error } = await db.from("ssa_social_accounts").insert({ user_id: user.id, platform: s.platform, account_name: text, status: "submitted" });
+      if (error) throw error;
+      setSession(id, { step: null });
+      return ctx.reply("حساب ثبت شد. رمز عبور لازم نیست و هرگز ارسال نکنید.", menu(ctx));
+    }
+    if (s.step === "ai_text" || s.step === "ai_tags" || s.step === "ai_video_script") {
+      if (!(await requireSub(ctx))) return;
+      const prompt = s.step === "ai_tags" ? `Suggest 20 relevant popular hashtags for: ${text}` :
+        s.step === "ai_video_script" ? `Create a short video script based on: ${text}` : `Write an engaging social media post about: ${text}`;
+      const result = await aiText(prompt, lang(ctx));
+      const user = await getUser(id);
+      await db.from("ssa_ai_contents").insert({ user_id: user.id, content_type: s.step, prompt: text, result });
+      setSession(id, { step: null });
+      return ctx.reply(result, menu(ctx));
+    }
+    if (s.step === "support") {
+      const user = await getUser(id);
+      await db.from("ssa_support_messages").insert({ user_id: user.id, message: text, status: "open" });
+      setSession(id, { step: null });
+      await notifyAdmin(`پیام پشتیبانی جدید از ${id}:\n${text}`);
+      return ctx.reply("پیام شما برای پشتیبانی ثبت شد.", menu(ctx));
+    }
+    if (s.step === "payment_receipt") return ctx.reply("لطفاً تصویر رسید پرداخت را به‌صورت عکس ارسال کنید.");
+    if (s.step === "market_platform") { s.market.platform = text; setSession(id, { step: "market_followers", market: s.market }); return ctx.reply("تعداد دنبال‌کنندگان را بفرستید."); }
+    if (s.step === "market_followers") { s.market.followers = text; setSession(id, { step: "market_price", market: s.market }); return ctx.reply("قیمت پیشنهادی را بفرستید."); }
+    if (s.step === "market_price") { s.market.price = text; setSession(id, { step: "market_description", market: s.market }); return ctx.reply("توضیحات آگهی را بفرستید."); }
+    if (s.step === "market_description") {
+      const user = await getUser(id);
+      const { error } = await db.from("ssa_marketplace").insert({
+        seller_id: user.id, platform: s.market.platform, followers: s.market.followers,
+        price: s.market.price, description: text, status: "pending", commission_percent: 5
+      });
+      if (error) throw error;
+      setSession(id, { step: null });
+      await notifyAdmin(`آگهی جدید بازار از کاربر ${id} نیازمند بررسی است.`);
+      return ctx.reply("آگهی برای بررسی مدیریت ارسال شد.", menu(ctx));
+    }
+    if (isAdmin(ctx) && s.step === "admin_channel") {
+      const [channel_id, channel_name, channel_url] = text.split("|").map(x => x.trim());
+      if (!channel_id || !channel_name || !channel_url) return ctx.reply("فرمت نادرست است. سه بخش را با | جدا کنید.");
+      const { error } = await db.from("ssa_channels").insert({ channe
