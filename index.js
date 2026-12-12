@@ -16,7 +16,6 @@ const db = createClient(
     realtime: { transport: WebSocket }
   }
 );
-});
 const ADMIN_ID = String(process.env.ADMIN_TELEGRAM_ID || "");
 const sessions = new Map();
 
