@@ -418,33 +418,61 @@ bot.on("text", async ctx => {
       if (error) throw error;
       setSession(id, { step: null });
       return ctx.reply("کانال اضافه شد.");
-    }
-    if (isAdmin(ctx) && s.step === "admin_card") {
+  if (isAdmin(ctx) && s.step === "admin_card") {
       const [bank_card, bank_name, card_owner] = text.split("|").map(x => x.trim());
-      if (!bank_card) return ctx.reply("شماره کارت لازم است.");
-      for (const [setting_key, setting_value] of [["bank_card",bank_card],["bank_name",bank_name||""],["card_owner",card_owner||""]]) {
-        await db.from("ssa_settings").upsert({ setting_key, setting_value, updated_at: new Date().toISOString() }, { onConflict: "setting_key" });
+
+      if (!bank_card || !bank_name || !card_owner) {
+        return ctx.reply("فرمت نادرست است: شماره کارت | نام بانک | صاحب کارت");
       }
+
+      for (const [setting_key, setting_value] of [
+        ["bank_card", bank_card],
+        ["bank_name", bank_name],
+        ["card_owner", card_owner]
+      ]) {
+        const { error } = await db.from("ssa_settings").upsert(
+          { setting_key, setting_value },
+          { onConflict: "setting_key" }
+        );
+        if (error) throw error;
+      }
+
       setSession(id, { step: null });
       return ctx.reply("اطلاعات کارت ذخیره شد.");
     }
+
     if (isAdmin(ctx) && s.step === "admin_trial") {
       const days = Number(text);
-      if (!Number.isInteger(days) || days < 0 || days > 90) return ctx.reply("عدد معتبر بین ۰ تا ۹۰ بفرستید.");
-      await db.from("ssa_settings").upsert({ setting_key: "trial_days", setting_value: String(days), updated_at: new Date().toISOString() }, { onConflict: "setting_key" });
+
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        return ctx.reply("یک عدد بین ۱ تا ۳۶۵ بفرستید.");
+      }
+
+      const { error } = await db.from("ssa_settings").upsert(
+        { setting_key: "trial_days", setting_value: String(days) },
+        { onConflict: "setting_key" }
+      );
+      if (error) throw error;
+
       setSession(id, { step: null });
-      return ctx.reply(`روزهای آزمایشی برای تنظیمات ذخیره شد: ${days}. برای اعمال کامل به ثبت‌نام‌های بعدی، این نسخه نیازمند تنظیمات بیشتر است.`);
+      return ctx.reply("تعداد روزهای آزمایشی ذخیره شد.");
     }
+
   } catch (e) {
-    console.error("Handler error:", e);
-    await ctx.reply("خطا رخ داد. لطفاً نام ستون‌ها و دسترسی Supabase را بررسی کنید.");
+    console.error(e);
+    return ctx.reply("خطا رخ داد. لطفاً دوباره تلاش کنید.");
   }
+
+  return ctx.reply(t(ctx, "unknown"), menu(ctx));
 });
 
-bot.catch((err, ctx) => {
-  console.error("Bot error", err);
-  if (ctx?.reply) ctx.reply("خطای موقت رخ داد. دوباره تلاش کنید.").catch(()=>{});
+bot.catch((err) => {
+  console.error("Telegram bot error:", err);
 });
-bot.launch().then(() => console.log("Super Social AI bot started")).catch(console.error);
+
+bot.launch()
+  .then(() => console.log("Super Social AI bot started"))
+  .catch(err => console.error("Bot launch error:", err));
+
 process.once("SIGINT", () => bot.stop("SIGINT"));
 process.once("SIGTERM", () => bot.stop("SIGTERM"));
