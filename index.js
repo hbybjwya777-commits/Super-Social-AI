@@ -1,13 +1,21 @@
 require("dotenv").config();
 const { Telegraf, Markup } = require("telegraf");
 const { createClient } = require("@supabase/supabase-js");
+const WebSocket = require("ws");
 
 const required = ["BOT_TOKEN", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ADMIN_TELEGRAM_ID"];
 for (const k of required) if (!process.env[k]) console.error(`Missing environment variable: ${k}`);
 
 const bot = new Telegraf(process.env.BOT_TOKEN);
-const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
-  auth: { persistSession: false }
+
+const db = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY,
+  {
+    auth: { persistSession: false },
+    realtime: { transport: WebSocket }
+  }
+);
 });
 const ADMIN_ID = String(process.env.ADMIN_TELEGRAM_ID || "");
 const sessions = new Map();
